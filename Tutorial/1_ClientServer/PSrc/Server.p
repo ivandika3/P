@@ -8,7 +8,7 @@ event eReadQueryResp: (accountId: int, balance: int);
 
 /*************************************************************
 The BankServer machine uses a database machine as a service to store the bank balance for all its clients.
-On receiving an eWithDrawReq (withdraw requests) from a client, it reads the current balance for the account,
+On receiving an eWithDrawReq (withdraw requests) or eDepositReq (deposit requests) from a client, it reads the current balance for the account,
 if there is enough money in the account then it updates the new balance in the database after withdrawal
 and sends a response back to the client.
 *************************************************************/
@@ -19,11 +19,11 @@ machine BankServer
   start state Init {
     entry (initialBalance: map[int, int]){
       database = new Database((server = this, initialBalance = initialBalance));
-      goto WaitForWithdrawRequests;
+      goto WaitForClientRequests;
     }
   }
 
-  state WaitForWithdrawRequests {
+  state WaitForClientRequests {
     on eWithDrawReq do (wReq: tWithDrawReq) {
       var currentBalance: int;
       var response: tWithDrawResp;
@@ -43,6 +43,21 @@ machine BankServer
 
       // send response to the client
       send wReq.source, eWithDrawResp, response;
+    }
+    
+    on eDepositReq do (dReq: tDepositReq) {
+      var currentBalance: int;
+      var response: tDepositResp;
+
+      // read the current account balance from the database
+      currentBalance = ReadBankBalance(database, dReq.accountId);
+      // update the bank balance regardless of current account
+      UpdateBankBalance(database, dReq.accountId, currentBalance + dReq.amount);
+
+      response = (status = DEPOSIT_SUCCESS, accountId = dReq.accountId, balance = currentBalance + dReq.amount, rId = dReq.rId);
+
+      // send response to the client
+      send dReq.source, eDepositResp, response;
     }
   }
 }

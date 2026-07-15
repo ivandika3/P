@@ -10,16 +10,38 @@ type tWithDrawReq = (source: Client, accountId: int, amount: int, rId:int);
 // `rId`: request id for which this is the response.
 type tWithDrawResp = (status: tWithDrawRespStatus, accountId: int, balance: int, rId: int);
 
+// payload type associated with the eDepositReq, where `source`: client sending the deposit request,
+// `accountId`: account to deposit to, `amount`: amount to deposit, and `rId`: unique
+// request Id associated with each request.
+type tDepositReq = (source: Client, accountId: int, amount: int, rId: int);
+
+// payload type associated with the eDepositResp, where `status`: response status (below),
+// `accountId`: account deposit to, `balance`: bank balance after deposit, and
+// `rId`: request id for which this is the response.
+type tDepositResp = (status: tDepositRespStatus, accountId: int, balance: int, rId: int);
+
+
 // enum representing the response status for the withdraw request
 enum tWithDrawRespStatus {
   WITHDRAW_SUCCESS,
   WITHDRAW_ERROR
 }
 
+// enum representing the response status for the deposit request
+enum tDepositRespStatus {
+  DEPOSIT_SUCCESS,
+  DEPOSIT_ERROR
+}
+
 // event: withdraw request (from client to bank server)
 event eWithDrawReq : tWithDrawReq;
 // event: withdraw response (from bank server to client)
 event eWithDrawResp: tWithDrawResp;
+
+// event: deposit request (from client to bank server)
+event eDepositReq : tDepositReq ;
+// event: deposit response (from bank server to client)
+event eDepositResp : tDepositResp;
 
 
 machine Client
@@ -81,6 +103,41 @@ machine Client
     }
   }
 
+  state DepositMoney {
+    entry {
+      // send deposit request to the bank for a random amount between (1 to current balance + 1)
+      send server, eDepositReq, (source = this, accountId = accountId, amount = DepositAmount(), rId = nextReqId);
+      nextReqId = nextReqId + 1;
+    }
+
+    on eDepositResp do (resp: tDepositResp) {
+       // bank always ensures that a client has atleast 10 dollars in the account
+      assert resp.balance >= 10, "Bank balance must be greater than 10!!";
+      if(resp.status == DEPOSIT_SUCCESS)
+      {
+        print format ("Deposit with rId = {0} succeeded, new account balance = {1}", resp.rId, resp.balance);
+      }
+      else 
+      {
+        // if deposit failed then the account balance must remain the same
+        assert currentBalance == resp.balance,
+          format ("Deposit failed BUT the account balance changed! client thinks: {0}, bank balance: {1}", currentBalance, resp.balance);
+        print format ("Deposit with rId = {0} failed, account balance = {1}", resp.rId, resp.balance);
+      }
+
+      if (currentBalance < 10) 
+      {
+        print format ("Account balance is still low = {0}, lets try and deposit more", currentBalance);
+        goto DepositMoney;
+      }
+      else
+      {
+        print format ("Account balance is already enough = {0}, lets try to withdraw now", currentBalance);
+        goto WithdrawMoney;
+      }
+    }
+  }
+
   // function that returns a random integer between (1 to current balance + 1)
   fun WithdrawAmount() : int {
     return choose(currentBalance) + 1;
@@ -89,11 +146,18 @@ machine Client
 */
   }
 
+  // function that returns a random integer between (1 to current balance + 1)
+  fun DepositAmount() : int {
+    return choose(currentBalance) + 1;
+  }
+
+
   state NoMoneyToWithDraw {
     entry {
       // if I am here then the amount of money in my account should be exactly 10
       assert currentBalance == 10, "Hmm, I still have money that I can withdraw but I have reached NoMoneyToWithDraw state!";
-      print format ("No Money to withdraw, waiting for more deposits!");
+      print format ("No Money to withdraw, let's try to deposit!");
+      goto DepositMoney;
     }
   }
 }

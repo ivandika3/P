@@ -7,13 +7,13 @@ to the client by the bank is always correct and the bank never removes more mone
 than that withdrawn by the client! Also, if the bank denies a withdraw request then it is only because
 the withdrawal would reduce the account balance to below 10.
 
-GuaranteedWithDrawProgress (liveness property):
-GuaranteedWithDrawProgress checks the liveness (or progress) property that all withdraw requests
+GuaranteedWithDrawProgress & GuaranteedDepositProgress (liveness property):
+GuaranteedWithDrawProgress & GuaranteedDepositProgress checks the liveness (or progress) property that all withdraw requests
 submitted by the client are eventually responded.
 
 Note: stating that "BankBalanceIsAlwaysCorrect checks that if the bank denies a withdraw request
 then the request would reduce the balance to below 10 (< 10)" is equivalent to state that "if there is enough money in the account - at least 10 (>= 10), then the request must not error".
-Hence, the two properties BankBalanceIsAlwaysCorrect and GuaranteedWithDrawProgress together ensure that every withdraw request if allowed will eventually succeed and the bank cannot block correct withdrawal requests.
+Hence, the two properties BankBalanceIsAlwaysCorrect and GuaranteedWithDrawProgress & GuaranteedDepositProgress together ensure that every withdraw & deposit request if allowed will eventually succeed and the bank cannot block correct withdrawal & deposit requests.
 *****************************************************/
 
 // event: initialize the monitor with the initial account balances for all clients when the system starts
@@ -32,21 +32,31 @@ what was requested by the client.
 - On receiving the eWithDrawResp, we look up the corresponding withdraw request and check that: the
 new account balance is correct and if the withdraw failed it is because the withdraw will make the account
 balance go below 10 dollars which is against the bank policies!
+
+- On receiving the eDepositReq, it adds the request in the pending-deposits-map so that on receiving a
+response for this deposit we can assert that the amount of money added from the account is same as
+what was requested by the client.
+
+- On receiving the eDepositResp, we look up the corresponding deposit request and check that: the
+new account balance is correct.
 ****************************************************/
-spec BankBalanceIsAlwaysCorrect observes eWithDrawReq,  eWithDrawResp, eSpec_BankBalanceIsAlwaysCorrect_Init {
+spec BankBalanceIsAlwaysCorrect observes eWithDrawReq, eWithDrawResp, eDepositReq, eDepositResp, eSpec_BankBalanceIsAlwaysCorrect_Init {
   // keep track of the bank balance for each client: map from accountId to bank balance.
   var bankBalance: map[int, int];
   // keep track of the pending withdraw requests that have not been responded yet.
   // map from reqId -> withdraw request
   var pendingWithDraws: map[int, tWithDrawReq];
+  // keep track of the pending deposit requests that have not been responded yet.
+  // map from reqId -> deposit request
+  var pendingDeposits: map[int, tDepositReq];
 
   start state Init {
-    on eSpec_BankBalanceIsAlwaysCorrect_Init goto WaitForWithDrawReqAndResp with (balance: map[int, int]){
+    on eSpec_BankBalanceIsAlwaysCorrect_Init goto WaitForReqAndResp with (balance: map[int, int]){
       bankBalance = balance;
     }
   }
 
-  state WaitForWithDrawReqAndResp {
+  state WaitForReqAndResp {
     on eWithDrawReq do (req: tWithDrawReq) {
       assert req.accountId in bankBalance,
         format ("Unknown accountId {0} in the withdraw request. Valid accountIds = {1}",
@@ -82,6 +92,35 @@ spec BankBalanceIsAlwaysCorrect observes eWithDrawReq,  eWithDrawResp, eSpec_Ban
             bankBalance[resp.accountId], resp.balance);
       }
     }
+
+    on eDepositReq do (req: tDepositReq) {
+      assert req.accountId in bankBalance,
+        format ("Unknown accountId {0} in the deposit request. Valid accountIds = {1}",
+          req.accountId, keys(bankBalance));
+      pendingDeposits[req.rId] = req;
+    }
+
+    on eDepositResp do (resp: tDepositResp) {
+      assert resp.accountId in bankBalance,
+        format ("Unknown accountId {0} in the deposit response!", resp.accountId);
+      assert resp.rId in pendingDeposits,
+        format ("Unknown rId {0} in the deposit response!", resp.rId);
+
+      if(resp.status == DEPOSIT_SUCCESS) 
+      {
+        assert resp.balance == bankBalance[resp.accountId] + pendingDeposits[resp.rId].amount,
+          format ("Bank balance for the account {0} is {1} and not the expected value {2}, Bank is lying!",
+            resp.accountId, resp.balance, bankBalance[resp.accountId] + pendingDeposits[resp.rId].amount);
+        // update the new account balance
+        bankBalance[resp.accountId] = resp.balance;
+      }
+      else 
+      {
+        assert bankBalance[resp.accountId] == resp.balance,
+          format ("Deposit failed BUT the account balance changed! actual: {0}, bank said: {1}",
+            bankBalance[resp.accountId], resp.balance);
+      }
+    }
   }
 }
 
@@ -110,6 +149,32 @@ spec GuaranteedWithDrawProgress observes eWithDrawReq, eWithDrawResp {
 
     on eWithDrawReq goto PendingReqs with (req: tWithDrawReq){
       pendingWDReqs += (req.rId);
+    }
+  }
+}
+
+spec GuaranteedDepositProgress observes eDepositReq, eDepositResp {
+  // keep track of the pending deposit requests
+  var pendingDepositReqs: set[int];
+
+  start state NopendingRequests {
+    on eDepositReq goto PendingReqs with (req: tDepositReq) {
+      // TODO: Should we specify that resp.rId is not in pendingDepositReqs
+      pendingDepositReqs += (req.rId);
+    }
+  }
+
+  hot state PendingReqs {
+    on eDepositResp do (resp: tDepositResp) {
+      assert resp.rId in pendingDepositReqs,
+        format ("unexpected rId: {0} received, expected one of {1}", resp.rId, pendingDepositReqs);
+      pendingDepositReqs -= (resp.rId);
+      if(sizeof(pendingDepositReqs) == 0) // all requests have been responded
+        goto NopendingRequests;  
+    }
+
+    on eDepositReq goto PendingReqs with (req: tDepositReq) {
+      pendingDepositReqs += (req.rId);
     }
   }
 }
